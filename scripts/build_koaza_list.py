@@ -1,5 +1,6 @@
 """Build the public place-name list pages from the maintained workbook."""
 
+import hashlib
 import html
 import json
 from pathlib import Path
@@ -27,6 +28,7 @@ PAGES = [
     {"sheet": "霞目", "slug": "kasuminome", "label": "霞目村", "oaza": "霞目"},
     {"sheet": "長喜城", "slug": "choukijou", "label": "長喜城村", "oaza": "長喜城"},
     {"sheet": "六丁目", "slug": "rokuchoume", "label": "六丁目村", "oaza": "六丁目"},
+    {"sheet": "小田原", "slug": "odawara", "label": "小田原村", "oaza": "小田原"},
     {"sheet": "南目", "slug": "minamime", "label": "南目村", "oaza": "南目"},
     {"sheet": "苦竹", "slug": "nigatake", "label": "苦竹村", "oaza": "苦竹"},
 ]
@@ -127,7 +129,7 @@ def notes_for(config):
     return notes
 
 
-def page_html(config, title):
+def page_html(config, title, version):
     is_root = not config["slug"]
     prefix = "../" if is_root else "../../"
     list_prefix = "./" if is_root else "../"
@@ -158,10 +160,50 @@ def page_html(config, title):
     <section id="references-section" class="content-section"><h2>参考文献</h2><div class="list-table-wrap"><table id="references-list" class="list-table references-table"></table></div></section>
   </main>
   <footer class="content-footer"><a href="{prefix}">仙台市小字地図へ戻る</a></footer>
-  <script src="{data_prefix}data.js"></script><script src="{list_prefix}list.js"></script>
+  <script src="{data_prefix}data.js?v={version}"></script><script src="{list_prefix}list.js"></script>
 </body>
 </html>
 '''
+
+
+def apply_sendai_update(data):
+    # 旧版の一覧を使って再生成しても、地図に追加された町名を本表に残す。
+    name = "小田原清水沼通"
+    data["extra"] = [row for row in data["extra"] if row["地名"] != name]
+    if not any(row["地名"] == name for row in data["main"]):
+        pos = next(i for i, row in enumerate(data["main"]) if row["地名"] == "小田原牛小屋丁")
+        data["main"].insert(pos + 1, {
+            "地名": name, "読み": "おだわらしずぬまどおり", "由来": "清水沼に続くから", "備考": ""
+        })
+
+
+def map_name_page(config, shared_navigation):
+    # 専用シートが用意されるまでは、掲載中の地図の表記だけを使う。
+    path = ROOT / "layers" / "sendaikoazamap_1.js"
+    source = json.loads(path.read_text(encoding="utf-8").split("=", 1)[1].strip().rstrip(";"))
+    area = config["oaza"]
+    names = list(dict.fromkeys(
+        f["properties"]["小字"] for f in source["features"] if f["properties"]["大字"] == area
+    ))
+    if not names:
+        raise ValueError(f"No map entries found for {area}")
+    return {
+        "title": config["label"],
+        "navigation": shared_navigation,
+        "notes": ["地図に掲載した小字の名称を収録しています。", COMMON_NOTES[-1]],
+        "main": [{"地名": name} for name in [area, *names]],
+        "extra": [], "references": [], "mapAliases": {},
+        "mapBase": "../../", "oaza": area, "pageLinks": page_links(config),
+    }
+
+
+def write_page(data, config):
+    directory = LIST_ROOT / config["slug"]
+    directory.mkdir(parents=True, exist_ok=True)
+    content = "window.KOAZA_LIST_DATA = " + json.dumps(data, ensure_ascii=False, separators=(",", ":")) + ";\n"
+    version = hashlib.sha256(content.encode("utf-8")).hexdigest()[:10]
+    (directory / "data.js").write_text(content, encoding="utf-8")
+    (directory / "index.html").write_text(page_html(config, data["title"], version), encoding="utf-8")
 
 
 def build_page(sheet, config, shared_navigation):
@@ -188,7 +230,6 @@ def build_page(sheet, config, shared_navigation):
     else:
         extra_rows = []
     title = "仙台城下" if config["oaza"] == "仙台" else sheet.title
-    directory = LIST_ROOT if not config["slug"] else LIST_ROOT / config["slug"]
     data = {
         "title": title,
         "navigation": shared_navigation,
@@ -201,9 +242,8 @@ def build_page(sheet, config, shared_navigation):
         "oaza": config["oaza"],
         "pageLinks": page_links(config),
     }
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / "data.js").write_text("window.KOAZA_LIST_DATA = " + json.dumps(data, ensure_ascii=False, separators=(",", ":")) + ";\n", encoding="utf-8")
-    (directory / "index.html").write_text(page_html(config, title), encoding="utf-8")
+    if config["oaza"] == "仙台":
+        apply_sendai_update(data)
     return data
 
 
@@ -212,7 +252,11 @@ def main():
     shared_navigation = navigation(workbook["仙台城下"])
     built = {}
     for config in PAGES:
-        data = build_page(workbook[config["sheet"]], config, shared_navigation)
+        if config["oaza"] == "小田原" and config["sheet"] not in workbook.sheetnames:
+            data = map_name_page(config, shared_navigation)
+        else:
+            data = build_page(workbook[config["sheet"]], config, shared_navigation)
+        write_page(data, config)
         built[config["oaza"]] = {
             "path": page_path(config),
             "items": {item["地名"]: index for index, item in enumerate(data["main"])},
