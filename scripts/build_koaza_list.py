@@ -170,11 +170,12 @@ def apply_sendai_update(data):
     # 旧版の一覧を使って再生成しても、地図に追加された町名を本表に残す。
     name = "小田原清水沼通"
     data["extra"] = [row for row in data["extra"] if row["地名"] != name]
-    if not any(row["地名"] == name for row in data["main"]):
-        pos = next(i for i, row in enumerate(data["main"]) if row["地名"] == "小田原牛小屋丁")
-        data["main"].insert(pos + 1, {
-            "地名": name, "読み": "おだわらしずぬまどおり", "由来": "清水沼に続くから", "備考": ""
-        })
+    entry = next((row for row in data["main"] if row["地名"] == name), {
+        "地名": name, "読み": "おだわらしずぬまどおり", "由来": "清水沼に続くから", "備考": ""
+    })
+    data["main"] = [row for row in data["main"] if row["地名"] != name]
+    pos = next(i for i, row in enumerate(data["main"]) if row["地名"] == "小田原弓ノ町")
+    data["main"].insert(pos + 1, entry)
 
 
 def map_name_page(config, shared_navigation):
@@ -252,7 +253,10 @@ def main():
     shared_navigation = navigation(workbook["仙台城下"])
     built = {}
     for config in PAGES:
-        if config["oaza"] == "小田原" and config["sheet"] not in workbook.sheetnames:
+        if config["oaza"] == "小田原" and (
+            config["sheet"] not in workbook.sheetnames
+            or not any(value(cell) for cell in workbook[config["sheet"]]["C"][4:])
+        ):
             data = map_name_page(config, shared_navigation)
         else:
             data = build_page(workbook[config["sheet"]], config, shared_navigation)
